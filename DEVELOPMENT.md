@@ -1,6 +1,6 @@
 # 본 개발 진행 기록
 
-착수일: 2026-10-27 · 상태: 0.2.2 공개 배포 완료 · 0.2.3 바이너리 호환성 검사·안내 제거, agy 1.5.16 키체인 공유 수정 반영
+착수일: 2026-10-27 · 상태: 0.2.3 npm 공개 배포·설치 검증 완료(바이너리 호환성 검사·안내 제거, agy 1.5.16 키체인 공유 수정). GitHub 푸시·릴리스는 미수행
 
 ## 기준과 범위
 
@@ -103,8 +103,8 @@ GitHub 릴리스 첨부는 업로드 URL을 직접 사용해 완료한 뒤 공�
 
 2026-11-16에 macOS arm64의 agy 1.5.9에서 경로 옵션·빈 프로필 격리·기존 두 계정 응답·재접속·동시 실행을 검증했고([검증 결과](validation/AGY_1.5.9_RESULTS.md), [공유 JSON](validation/evidence/agy-1.5.9-darwin-arm64.json)), 당시 해시별 1회 안내(`notices.json`)를 시험 적용했다. 그러나 2026-11-20 agy 1.5.13 업데이트처럼 CLI 업데이트가 수시로 이루어지는 환경에서 매번 해시를 검증·배포하거나 미검증 안내를 출력하는 것은 실익이 없으므로, 호환성 검사를 수행하지 않는 방향으로 전환했다.
 
-`VERIFIED_BINARIES`·`binaryWarnings`·`reportBinaryWarnings`와 미배포 초안의 `notices.json` 입출력을 제거하고, `run`에서는 바이너리 전체 해시 계산과 사전 `--version` 호출 없이 실행 가능 여부만 확인하도록 단순화했다. `create`·`setup`·`doctor`도 바이너리 해시 변경이나 미검증 버전에 대한 안내·`WARN`을 출력하지 않는다. 전체 자동 테스트 84개와 `npm pack --dry-run` 통과 후 로컬 `ag-c`·`ag-w` 런처의 실행 코드 참조를 갱신하고 기존 `notices.json`을 정리해 `agy 1.5.13` 실행 시 안내 없음·`doctor` 정상·인증 파일 메타데이터 불변을 확인했다(커밋·공개 배포 대기).
+`VERIFIED_BINARIES`·`binaryWarnings`·`reportBinaryWarnings`와 미배포 초안의 `notices.json` 입출력을 제거하고, `run`에서는 바이너리 전체 해시 계산과 사전 `--version` 호출 없이 실행 가능 여부만 확인하도록 단순화했다. `create`·`setup`·`doctor`도 바이너리 해시 변경이나 미검증 버전에 대한 안내·`WARN`을 출력하지 않는다. 전체 자동 테스트 84개와 `npm pack --dry-run` 통과 후 로컬 `ag-c`·`ag-w` 런처의 실행 코드 참조를 갱신하고 기존 `notices.json`을 정리해 `agy 1.5.13` 실행 시 안내 없음·`doctor` 정상·인증 파일 메타데이터 불변을 확인했다.
 
 ## agy 1.5.16 키체인 우선 사용에 따른 격리 붕괴 (2026-11-26)
 
-agy 1.5.16부터 macOS에서 SSH 감지보다 잠금 해제된 로그인 키체인을 우선 사용하여 `ag-c`·`ag-w`가 같은 계정으로 동작했다. `childEnv`에 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true`를 추가했고 자동 테스트 84개와 빈 프로필 실측을 통과했다. 같은 날 로컬 `ag-c`·`ag-w` 런처를 갱신해 로그인 전 파일 저장소 선택을 확인했다. 사용자 재로그인 뒤 두 프로필의 계정 분리와 키체인 무변경을 실측했고, 실행 후 저장소 선택을 확인하는 경고와 `doctor` 검사를 추가했다(자동 테스트 85개). 자연 갱신 확인과 배포는 남아 있다. 원인·근거·단계별 진행 현황은 [대응 계획](validation/AGY_1.5.16_KEYCHAIN_REGRESSION.md)에 기록한다.
+agy 1.5.16부터 macOS에서 SSH 감지보다 잠금 해제된 로그인 키체인을 우선 사용하여 `ag-c`·`ag-w`가 같은 계정으로 동작했다. `childEnv`에 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true`를 추가했고 자동 테스트 84개와 빈 프로필 실측을 통과했다. 같은 날 로컬 `ag-c`·`ag-w` 런처를 갱신해 로그인 전 파일 저장소 선택을 확인했다. 사용자 재로그인 뒤 두 프로필의 계정 분리와 키체인 무변경을 실측했고, 실행 후 저장소 선택을 확인하는 경고와 `doctor` 검사를 추가했다(자동 테스트 85개). 자연 갱신도 통과했고 같은 날 0.2.3을 npm에 게시해 공개 설치를 검증했다([배포 결과](validation/RELEASE_0.2.3_RESULTS.md)). GitHub 푸시·태그·릴리스는 수행하지 않았다. 원인·근거·단계별 진행 현황은 [대응 계획](validation/AGY_1.5.16_KEYCHAIN_REGRESSION.md)에 기록한다.
