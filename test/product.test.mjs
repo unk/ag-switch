@@ -6,10 +6,10 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
-  openStore, loadRegistry, profileDir, validateName, lock, unlock, writeJSON, validateProfile, withLock,
+  openStore, loadRegistry, profileDir, validateName, lock, unlock, writeJSON, atomicWrite, validateProfile, withLock,
 } from '../src/storage.mjs';
 import { createProfile, setupProfile, removeProfile, runProfile, doctor, shellQuote } from '../src/profiles.mjs';
-import { childEnv, launchArgs, inspectBinary, sha256, runChild, VERIFIED } from '../src/runtime.mjs';
+import { childEnv, launchArgs, checkBinary, inspectBinary, sha256, runChild, tokenStorageChoice, SUPPORTED } from '../src/runtime.mjs';
 import { parse } from '../src/cli.mjs';
 
 const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
@@ -40,7 +40,7 @@ test('names and command parsing reject traversal, reserved names, duplicates and
   assert.deepEqual(parse(['run', 'ag-work', '--root', '/tmp/root', '--', '-p', 'hello world']).forwarded, ['-p', 'hello world']);
 });
 test('product environment isolates credentials and caches without changing HOME, cwd or parent env', () => {
-  const source = { HOME: '/real/home', PATH: '/bin', SSH_AUTH_SOCK: 'secret', SSH_CONNECTION: 'secret', GOOGLE_API_KEY: 'secret', GEMINI_API_KEY: 'secret', AGY_LLM_GATEWAY_URL: 'secret', API_KEY: 'secret', TERM: 'xterm' };
+  const source = { HOME: '/real/home', PATH: '/bin', SSH_AUTH_SOCK: 'secret', SSH_CONNECTION: 'secret', GOOGLE_API_KEY: 'secret', GEMINI_API_KEY: 'secret', AGY_LLM_GATEWAY_URL: 'secret', API_KEY: 'secret', TERM: 'xterm', AGY_CLI_FORCE_FILE_TOKEN_STORAGE: 'false' };
   const before = { ...source };
   const env = childEnv(source, '/profile');
   assert.deepEqual(source, before);
@@ -48,9 +48,44 @@ test('product environment isolates credentials and caches without changing HOME,
   assert.equal(env.TERM, 'xterm');
   for (const key of ['SSH_AUTH_SOCK', 'SSH_CONNECTION', 'GOOGLE_API_KEY', 'GEMINI_API_KEY', 'AGY_LLM_GATEWAY_URL', 'API_KEY']) assert.equal(env[key], undefined);
   assert.equal(env.SSH_TTY, '/dev/ag-switch');
+  // agy 1.5.16+ ignores SSH detection while the login Keychain is unlocked.
+  assert.equal(env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, 'true');
   assert.equal(env.AGY_CLI_DISABLE_AUTO_UPDATE, 'true');
   assert.equal(env.TMPDIR, '/profile/tmp');
   assert.equal(env.XDG_CONFIG_HOME, '/profile/xdg-config');
+});
+test('runs and doctor report a session that did not choose the profile credential store', async t => {
+  const { store, binary, inspect } = await fixture(t);
+  await createProfile(store, 'ag-work', binary, { inspect });
+  const dir = profileDir(store, 'ag-work');
+  const logs = path.join(dir, 'data/antigravity-cli/log');
+  await fs.mkdir(logs, { recursive: true });
+  const session = (pid, chosen) => `I1126 server.go:1] Starting language server process with pid ${pid}\nI1126 server.go:2] Language server version: 9.9.9\n${chosen ? 'I1126 composite_token_storage.go:207] Using file-based token storage because AGY_CLI_FORCE_FILE_TOKEN_STORAGE is set\n' : 'I1126 keyring.go:64] keyringAuth: loaded token\n'}`;
+  assert.equal(await tokenStorageChoice(dir), 'unknown');
+  const warnings = [];
+  const run = (pid, chosen, name) => runProfile(store, 'ag-work', [], { inspect, warn: message => warnings.push(message), execute: async (_binary, _args, _env, onSpawn) => {
+    await onSpawn(pid);
+    if (name) await fs.writeFile(path.join(logs, name), session(pid, chosen));
+    return 7;
+  } });
+  // No session log (for example --version) and a file-backed session stay silent.
+  assert.equal(await run(4101), 7);
+  assert.equal(await run(4102, true, 'cli-20260101_000002.log'), 7);
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(await doctor(store, { inspect }), [{ name: 'ag-work', ok: true, credentialFile: false, tokenStorage: 'file' }]);
+  // A concurrent session's newer log must not be mistaken for this run's log.
+  await fs.writeFile(path.join(logs, 'cli-20260101_000004.log'), session(4999, true));
+  assert.equal(await run(4103, false, 'cli-20260101_000003.log'), 7);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /ag-work: 이번 실행에서 agy가 프로필 전용 인증 저장소를 선택한 기록이 없습니다/);
+  assert.equal(await tokenStorageChoice(dir, { pid: 4103 }), 'shared');
+  assert.equal(await tokenStorageChoice(dir, { pid: 4103, since: Date.now() + 60000 }), 'unknown');
+  // doctor judges the most recent session and fails closed.
+  await fs.rm(path.join(logs, 'cli-20260101_000004.log'));
+  const [report] = await doctor(store, { inspect });
+  assert.equal(report.ok, false);
+  assert.match(report.error, /최근 실행에서 agy가 프로필 전용 인증 저장소를 선택한 기록이 없습니다/);
+  assert.deepEqual(await fs.readdir(path.join(store.root, 'locks')), []);
 });
 test('path override arguments cannot bypass profile isolation', () => {
   for (const value of ['--gemini_dir=/other', '--gemini-dir', '-gemini_dir', '--app_data_dir=x', '--app-data-dir=x', '--GEMINI_DIR=x']) assert.throws(() => launchArgs('/root', [value]));
@@ -174,38 +209,39 @@ test('legacy exclusive profile locks block new runs and similarly named profiles
   try { await removeProfile(store, 'ag-work', { purge: true }); }
   finally { await shared(); }
 });
-test('changed binaries warn and keep the child exit code; launch failures release leases', async t => {
+test('changed binaries run silently without compatibility warnings, keep the child exit code and release leases on failure', async t => {
   const { store, binary, inspect } = await fixture(t);
   await createProfile(store, 'ag-work', binary, { inspect });
   await assert.rejects(runProfile(store, 'ag-work', [], { inspect, execute: async () => { throw new Error('spawn fixture'); } }), /spawn fixture/);
   await fs.appendFile(binary, '# replaced\n');
   let executed = false;
-  const warnings = [];
-  const code = await runProfile(store, 'ag-work', [], { inspect, warn: message => warnings.push(message), execute: async () => {
+  const code = await runProfile(store, 'ag-work', [], { inspect, execute: async () => {
     executed = true;
     await fs.appendFile(binary, '# updated during run\n');
     return 23;
   } });
   assert.equal(code, 23);
   assert.equal(executed, true);
-  assert.equal(warnings.length, 2);
-  assert.ok(warnings.every(message => /변경.*실행을 계속/.test(message)));
-  assert.equal((await doctor(store, { inspect }))[0].ok, true);
-  assert.match((await doctor(store, { inspect }))[0].warnings[0], /변경/);
-  await setupProfile(store, 'ag-work', { mode: 'internal' }, { inspect, warn: message => warnings.push(message) });
+  assert.deepEqual(await doctor(store, { inspect }), [{ name: 'ag-work', ok: true, credentialFile: false }]);
+  await setupProfile(store, 'ag-work', { mode: 'internal' }, { inspect });
   assert.equal((await loadRegistry(store)).profiles[0].sha256, await sha256(binary));
   assert.deepEqual(await fs.readdir(path.join(store.root, 'locks')), []);
   await removeProfile(store, 'ag-work');
 });
-test('unknown binary version detection failures are informational', {
-  skip: process.platform !== VERIFIED.platform || process.arch !== VERIFIED.arch,
+test('binary inspection reports detected or unknown versions without warnings and rejects non-executable files', {
+  skip: process.platform !== SUPPORTED.platform || process.arch !== SUPPORTED.arch,
 }, async t => {
   const { binary } = await fixture(t);
-  await fs.writeFile(binary, '#!/bin/sh\nexit 1\n');
+  await fs.writeFile(binary, '#!/bin/sh\necho 1.5.13\n', { mode: 0o700 });
+  const detected = await inspectBinary(binary);
+  assert.equal(detected.version, '1.5.13');
+  assert.equal(detected.warnings, undefined);
+  await fs.writeFile(binary, '#!/bin/sh\nexit 1\n', { mode: 0o700 });
   const info = await inspectBinary(binary);
   assert.equal(info.version, 'unknown');
-  assert.match(info.warnings[0], /버전 미확인/);
+  assert.equal(info.warnings, undefined);
   await fs.chmod(binary, 0o600);
+  await assert.rejects(checkBinary(binary), { code: 'EACCES' });
   await assert.rejects(inspectBinary(binary), { code: 'EACCES' });
 });
 test('remove preserves credentials, reuse restores them, purge stays within its profile', async t => {
@@ -306,6 +342,23 @@ test('registry corruption fails closed without resetting saved state', async t =
   await fs.writeFile(file, '{bad', { mode: 0o600 });
   await assert.rejects(loadRegistry(store), /JSON/);
   assert.equal(await fs.readFile(file, 'utf8'), '{bad');
+});
+test('runProfile does not invoke --version preflight and ignores leftover legacy notices.json files', {
+  skip: process.platform !== SUPPORTED.platform || process.arch !== SUPPORTED.arch,
+}, async t => {
+  const { store, temp } = await fixture(t);
+  const invocations = path.join(temp, 'invocations.log');
+  const binary = path.join(temp, 'tracked-agy');
+  await fs.writeFile(binary, `#!/bin/sh\nprintf '%s\\n' "$*" >> ${shellQuote(invocations)}\nif [ "$1" = --version ]; then echo 1.5.13; exit 0; fi\nexit 0\n`, { mode: 0o700 });
+  await createProfile(store, 'ag-work', binary);
+  await fs.writeFile(invocations, '');
+  // Even a leftover or malformed notices.json from an earlier draft must never block runs or doctor.
+  await fs.writeFile(path.join(store.root, 'notices.json'), '{legacy-unused', { mode: 0o644 });
+  assert.equal(await runProfile(store, 'ag-work', ['-p', 'ping']), 0);
+  const lines = (await fs.readFile(invocations, 'utf8')).trim().split('\n');
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /--gemini_dir=.* -p ping/);
+  assert.deepEqual(await doctor(store), [{ name: 'ag-work', ok: true, credentialFile: false }]);
 });
 test('CLI entry works through npm-style symlinks and does not create a store for list', async t => {
   const { temp } = await fixture(t);

@@ -7,18 +7,7 @@ import { promisify } from 'node:util';
 
 const capture = promisify(execFile);
 
-export const VERIFIED = Object.freeze({
-  platform: 'darwin', arch: 'arm64', version: '1.4.7',
-  sha256: 'b7a13e53c9f49921692676ef8edc2e60ceb67064c00bc732d9a364ec3ad75b32',
-});
-export const VERIFIED_BINARIES = Object.freeze([
-  Object.freeze({ ...VERIFIED, validation: 'oauth-lifecycle', evidence: 'poc/evidence/ag-switch-poc-O92xjF.json' }),
-  Object.freeze({
-    ...VERIFIED, version: '1.5.1',
-    sha256: '5ce7fbe126eb9abdc78634332a0a1bdd428327fba37ef7d1aeba7553eec55f3f',
-    validation: 'upgrade-compatibility', evidence: 'validation/evidence/agy-1.5.1-darwin-arm64.json',
-  }),
-]);
+export const SUPPORTED = Object.freeze({ platform: 'darwin', arch: 'arm64' });
 export async function sha256(file) {
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(file)) hash.update(chunk);
@@ -36,12 +25,15 @@ export async function resolveBinary(input, env = process.env) {
   }
   throw new Error('agy 실행 파일을 찾을 수 없습니다. PATH 또는 --binary 경로를 확인하세요.');
 }
-export async function inspectBinary(binary) {
-  if (process.platform !== VERIFIED.platform || process.arch !== VERIFIED.arch) throw new Error('현재 지원 환경은 macOS arm64입니다.');
-  const digest = await sha256(binary);
+export async function checkBinary(binary) {
+  if (process.platform !== SUPPORTED.platform || process.arch !== SUPPORTED.arch) throw new Error('현재 지원 환경은 macOS arm64입니다.');
+  if (!(await fs.stat(binary)).isFile()) throw new Error('agy 실행 파일을 찾을 수 없습니다. PATH 또는 --binary 경로를 확인하세요.');
   await fs.access(binary, fs.constants.X_OK);
-  const known = VERIFIED_BINARIES.find(info => info.sha256 === digest && info.platform === process.platform && info.arch === process.arch);
-  if (known) return { binary, sha256: digest, version: known.version, verified: true, validation: known.validation };
+  return binary;
+}
+export async function inspectBinary(binary) {
+  await checkBinary(binary);
+  const digest = await sha256(binary);
   let version = 'unknown';
   try {
     const { stdout } = await capture(binary, ['--version'], {
@@ -49,27 +41,46 @@ export async function inspectBinary(binary) {
     });
     version = stdout.match(/\b\d+\.\d+\.\d+(?:[-+][\w.-]+)?\b/)?.[0] ?? version;
   } catch { /* Version detection is informational and must not block execution. */ }
-  return { binary, sha256: digest, version, warnings: [`agy ${version === 'unknown' ? '(버전 미확인)' : version}의 프로필 격리 호환성은 아직 검증하지 않았습니다.`] };
-}
-export function binaryWarnings(info, previous) {
-  const warnings = [...(info.warnings ?? [])];
-  if (previous && info.sha256 !== previous.sha256 && !info.verified) warnings.push('agy 바이너리가 등록 이후 변경됐습니다.');
-  return warnings;
-}
-export function reportBinaryWarnings(info, previous, warn = message => console.error(`ag-switch: 안내: ${message}`)) {
-  const warnings = binaryWarnings(info, previous);
-  if (warnings.length) warn(`${warnings.join(' ')} 실행을 계속합니다.`);
+  return { binary, sha256: digest, version };
 }
 export function childEnv(source, dir) {
   const env = { ...source };
   for (const key of Object.keys(env)) {
     if (/^(AGY_|ANTIGRAVITY_|GEMINI_|GOOGLE_|GCLOUD_|CLOUDSDK_|JETSKI_|CLOUD_CODE_|SSH_)/.test(key) || /^(API_KEY|ACCESS_TOKEN|OAUTH_TOKEN)$/.test(key)) delete env[key];
   }
+  // agy 1.5.16+ prefers an unlocked macOS login Keychain even when an SSH session
+  // is detected, which makes every profile share one sign-in. The explicit
+  // override keeps credentials in the profile; SSH_TTY remains for older builds.
   return Object.assign(env, {
-    SSH_TTY: '/dev/ag-switch', AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
+    SSH_TTY: '/dev/ag-switch', AGY_CLI_FORCE_FILE_TOKEN_STORAGE: 'true', AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
     TMPDIR: path.join(dir, 'tmp'), XDG_CACHE_HOME: path.join(dir, 'cache'),
     XDG_CONFIG_HOME: path.join(dir, 'xdg-config'), XDG_DATA_HOME: path.join(dir, 'xdg-data'),
   });
+}
+// agy records its credential store choice near the top of every session log.
+// 'file' is the profile's own file; 'shared' means the session started without
+// choosing it, so it may use the OS keychain that all profiles share; 'unknown'
+// means there is no session log to judge (for example --version writes none).
+export async function tokenStorageChoice(dir, { pid, since = 0, limit = 50 } = {}) {
+  const logs = path.join(dir, 'data/antigravity-cli/log');
+  let names;
+  try { names = (await fs.readdir(logs)).filter(name => /^cli-.*\.log$/.test(name)).sort().reverse().slice(0, limit); }
+  catch (e) { if (e.code === 'ENOENT') return 'unknown'; throw e; }
+  for (const name of names) {
+    let handle;
+    try {
+      const file = path.join(logs, name);
+      if ((await fs.stat(file)).mtimeMs < since) continue;
+      handle = await fs.open(file, 'r');
+      const { bytesRead, buffer } = await handle.read(Buffer.alloc(65536), 0, 65536, 0);
+      const head = buffer.toString('utf8', 0, bytesRead);
+      const started = head.match(/Starting language server process with pid (\d+)/);
+      if (!started || (pid !== undefined && Number(started[1]) !== pid)) continue;
+      return head.includes('Using file-based token storage') ? 'file' : 'shared';
+    } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    finally { await handle?.close(); }
+  }
+  return 'unknown';
 }
 export function launchArgs(dir, args) {
   // Flag normalization in agy may treat hyphens and underscores alike.

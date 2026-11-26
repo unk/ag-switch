@@ -36,60 +36,67 @@ async function fixture(t) {
 }
 const tokenPath = (store, name = 'ag-c') => path.join(profileDir(store, name), 'data/antigravity-cli/antigravity-oauth-token');
 
-test('CLI and installed launcher keep running after updates with warnings and valid doctor JSON', async t => {
+test('CLI and installed launcher keep running silently across agy updates with clean doctor output', async t => {
   const { store, binary, binDir, command } = await fixture(t);
   const versionScript = version => `#!/bin/sh\nfor arg in "$@"; do\n  if [ "$arg" = --version ]; then echo ${version}; exit 0; fi\ndone\nprintf '<%s>\\n' "$@"\nexit 17\n`;
-  await fs.writeFile(binary, versionScript('1.5.1'));
+  await fs.writeFile(binary, versionScript('1.5.9'));
   const created = await command('create', 'ag-c', '--binary', binary, '--launcher', 'script', '--bin-dir', binDir);
-  assert.match(created.stderr, /안내/);
-  assert.equal((await loadRegistry(store)).profiles[0].version, '1.5.1');
+  assert.equal(created.stderr, '');
+  assert.equal((await loadRegistry(store)).profiles[0].version, '1.5.9');
   await fs.writeFile(tokenPath(store), 'synthetic credential', { mode: 0o600 });
-  await fs.writeFile(binary, versionScript('1.5.2'));
+  await fs.writeFile(binary, versionScript('1.5.13'));
   const launched = await exec(path.join(binDir, 'ag-c'), ['--version']);
-  assert.equal(launched.stdout.trim(), '1.5.2');
-  assert.match(launched.stderr, /변경.*실행을 계속/);
-  assert.equal((launched.stderr.match(/안내:/g) ?? []).length, 1);
+  assert.equal(launched.stdout.trim(), '1.5.13');
+  assert.equal(launched.stderr, '');
   await assert.rejects(exec(path.join(binDir, 'ag-c'), ['-p', 'hello world']), error => {
     assert.equal(error.code, 17);
+    assert.equal(error.stderr, '');
     assert.match(error.stdout, /<hello world>/);
     assert.match(error.stdout, /--gemini_dir=/);
     return true;
   });
   const report = JSON.parse((await command('doctor', '--json', '--binary', binary)).stdout);
-  assert.equal(report[0].version, '1.5.2');
-  assert.ok(report.every(item => item.ok && item.warnings.length));
-  assert.match((await command('doctor', '--binary', binary)).stdout, /WARN ag-c/);
-  await command('setup', 'ag-c', '--launcher', 'script');
-  assert.equal((await loadRegistry(store)).profiles[0].version, '1.5.2');
+  assert.equal(report[0].version, '1.5.13');
+  assert.ok(report.every(item => item.ok && item.warnings === undefined));
+  const textReport = (await command('doctor', '--binary', binary)).stdout;
+  assert.doesNotMatch(textReport, /WARN|안내:/);
+  assert.match(textReport, /OK agy: 1\.5\.13/);
+  assert.match(textReport, /OK ag-c:/);
+  const updated = await command('setup', 'ag-c', '--launcher', 'script');
+  assert.equal(updated.stderr, '');
+  assert.equal((await loadRegistry(store)).profiles[0].version, '1.5.13');
   assert.equal(await fs.readFile(tokenPath(store), 'utf8'), 'synthetic credential');
   assert.deepEqual(await fs.readdir(path.join(store.root, 'locks')), []);
 });
 
-test('verified upgrades clear warnings for existing registrations but same-version unknown builds still warn', async t => {
-  const { store, binary, source, command } = await fixture(t);
-  const runtime = path.join(source, 'src/runtime.mjs');
-  await fs.writeFile(binary, '#!/bin/sh\necho 1.5.1\n');
-  await fs.writeFile(runtime, (await fs.readFile(runtime, 'utf8')).replace(
-    '5ce7fbe126eb9abdc78634332a0a1bdd428327fba37ef7d1aeba7553eec55f3f', await sha256(binary),
-  ));
-  const created = await command('create', 'ag-c', '--binary', binary, '--launcher', 'internal');
-  assert.equal(created.stderr, '');
+test('legacy registrations with prior verified/warnings metadata run arbitrary agy updates without notices', async t => {
+  const { store, binary, cli, command } = await fixture(t);
+  await fs.writeFile(binary, '#!/bin/sh\necho 1.5.13\n');
+  assert.equal((await command('create', 'ag-c', '--binary', binary, '--launcher', 'internal')).stderr, '');
+  assert.equal((await command('create', 'ag-w', '--binary', binary, '--launcher', 'internal')).stderr, '');
   const registry = await loadRegistry(store);
   registry.profiles[0].sha256 = 'b7a13e53c9f49921692676ef8edc2e60ceb67064c00bc732d9a364ec3ad75b32';
   registry.profiles[0].version = '1.4.7';
+  registry.profiles[0].verified = true;
+  registry.profiles[1].sha256 = '1'.repeat(64);
+  registry.profiles[1].version = '1.5.9';
+  registry.profiles[1].warnings = ['legacy warning'];
   await saveRegistry(store, registry);
-  const launcher = path.join(store.root, 'bin/ag-c');
-  const launched = await exec(launcher, ['--version']);
-  assert.equal(launched.stdout.trim(), '1.5.1');
-  assert.equal(launched.stderr, '');
-  const known = JSON.parse((await command('doctor', '--json', '--binary', binary)).stdout);
-  assert.ok(known.every(item => item.ok && !item.warnings));
-  await fs.appendFile(binary, '# different build, same version\n');
-  const changed = await exec(launcher, ['--version']);
-  assert.equal(changed.stdout.trim(), '1.5.1');
-  assert.match(changed.stderr, /안내:.*실행을 계속/);
-  const unknown = JSON.parse((await command('doctor', '--json', '--binary', binary)).stdout);
-  assert.ok(unknown.every(item => item.ok && item.warnings.length));
+
+  for (const nextVersion of ['1.5.13', '1.6.0']) {
+    await fs.writeFile(binary, `#!/bin/sh\necho ${nextVersion}\n`);
+    const fromWrapper = await exec(path.join(store.root, 'bin/ag-c'), ['--version']);
+    assert.equal(fromWrapper.stdout.trim(), nextVersion);
+    assert.equal(fromWrapper.stderr, '');
+    const fromCli = await exec(process.execPath, [cli, 'run', 'ag-w', '--root', store.root, '--', '--version']);
+    assert.equal(fromCli.stdout.trim(), nextVersion);
+    assert.equal(fromCli.stderr, '');
+    const report = JSON.parse((await command('doctor', '--json', '--binary', binary)).stdout);
+    assert.equal(report.length, 3);
+    assert.equal(report[0].version, nextVersion);
+    assert.ok(report.every(item => item.ok && item.warnings === undefined));
+  }
+  assert.equal(await fs.stat(path.join(store.root, 'notices.json')).catch(e => e.code), 'ENOENT');
 });
 
 test('CLI same-name create edits in place, remove/reuse restores shell and named execution', async t => {

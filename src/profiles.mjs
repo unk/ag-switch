@@ -7,7 +7,7 @@ import {
   MARKER, validateName, privateDir, writeJSON, loadRegistry, saveRegistry,
   profileDir, validateProfile, statOrNull, assertPrivate, withLock, lock, readJSON,
 } from './storage.mjs';
-import { inspectBinary, binaryWarnings, reportBinaryWarnings, childEnv, launchArgs, runChild } from './runtime.mjs';
+import { checkBinary, inspectBinary, childEnv, launchArgs, runChild, tokenStorageChoice } from './runtime.mjs';
 import { shellQuote, planIntegration, applyEdits, checkIntegration, integrationOptions } from './shells.mjs';
 export { shellQuote } from './shells.mjs';
 
@@ -57,7 +57,7 @@ export async function createProfile(store, name, binary, options = {}) {
 export async function setupProfile(store, name, integration, options = {}) {
   return saveProfile(store, name, undefined, { ...options, integration, requireExisting: true });
 }
-async function saveProfile(store, name, binary, { reuse = false, recreate = false, inspect = inspectBinary, warn, integration, env = process.env, requireExisting = false } = {}) {
+async function saveProfile(store, name, binary, { reuse = false, recreate = false, inspect = inspectBinary, integration, env = process.env, requireExisting = false } = {}) {
   validateName(name);
   if (reuse && recreate) throw new Error('--reuse와 --recreate는 함께 사용할 수 없습니다.');
   return withLock(store, async () => {
@@ -67,7 +67,6 @@ async function saveProfile(store, name, binary, { reuse = false, recreate = fals
     const state = await profileState(store, name, registry.profiles);
     if (state?.retained && !reuse && !recreate) throw new Error('보존된 프로필 데이터가 있습니다. 대화형 create 또는 --reuse / --recreate를 사용하세요.');
     const checked = await inspect(binary ?? state?.binary);
-    reportBinaryWarnings(checked, previous, warn);
     const plan = await planIntegration(store, name, previous?.integration, integration ?? integrationOptions(state?.integration), { env });
     const wrapper = await wrapperEdit(store, name, previous, launcherText(store, name));
     const release = await lock(store, name);
@@ -136,7 +135,8 @@ export async function removeProfile(store, name, { purge = false } = {}) {
     } finally { await release(); }
   });
 }
-export async function runProfile(store, name, args, { inspect = inspectBinary, execute = runChild, warn, env = process.env } = {}) {
+const SHARED_STORAGE = 'agy가 프로필 전용 인증 저장소를 선택한 기록이 없습니다. 다른 프로필·기본 agy와 로그인 계정이 공유될 수 있습니다.';
+export async function runProfile(store, name, args, { check = checkBinary, inspect, execute = runChild, env = process.env, warn = message => console.error(`ag-switch: 경고: ${message}`) } = {}) {
   validateName(name);
   let release;
   try {
@@ -148,29 +148,34 @@ export async function runProfile(store, name, args, { inspect = inspectBinary, e
       release = await lock(store, name, { shared: true });
       return { entry, dir, forwarded };
     });
-    const checked = await inspect(context.entry.binary);
-    reportBinaryWarnings(checked, context.entry, warn);
-    const code = await execute(context.entry.binary, context.forwarded, childEnv(env, context.dir), release.registerChild);
-    const after = await inspect(context.entry.binary);
-    if (after.sha256 !== checked.sha256) reportBinaryWarnings(after, checked, warn);
+    await (inspect ?? check)(context.entry.binary);
+    const since = Date.now() - 2000;
+    let childPid;
+    const code = await execute(context.entry.binary, context.forwarded, childEnv(env, context.dir), async pid => { childPid = pid; await release.registerChild(pid); });
     await validateProfile(store, name);
+    // Isolation depends on undocumented agy behavior; report when this run's own
+    // log shows it did not take effect. The check never changes the exit code.
+    if (childPid !== undefined && await tokenStorageChoice(context.dir, { pid: childPid, since }).catch(() => 'unknown') === 'shared') {
+      warn(`${name}: 이번 실행에서 ${SHARED_STORAGE} ag-switch doctor로 확인하세요.`);
+    }
     return code;
   } finally { await release?.(); }
 }
-export async function doctor(store, { inspect = inspectBinary } = {}) {
+export async function doctor(store, { check = checkBinary, inspect } = {}) {
   const results = [];
   for (const entry of (await loadRegistry(store)).profiles) {
     try {
       const dir = await validateProfile(store, entry.name);
-      const checked = await inspect(entry.binary);
-      const warnings = binaryWarnings(checked, entry);
+      await (inspect ?? check)(entry.binary);
       const wrapper = path.join(store.root, 'bin', entry.name);
       await assertPrivate(wrapper, false, 0o700);
       if (!matchesLauncher(await fs.readFile(wrapper, 'utf8'), store, entry.name, entry)) throw new Error('런처 내용 불일치');
       if (entry.launcher) await fs.access(entry.launcher.cli);
       await checkIntegration(entry.integration);
       const token = await statOrNull(path.join(dir, 'data/antigravity-cli/antigravity-oauth-token'));
-      results.push({ name: entry.name, ok: true, credentialFile: Boolean(token), ...(warnings.length ? { warnings } : {}), ...(entry.integration ? { launcher: entry.integration.mode, shell: entry.integration.shell ?? null } : {}) });
+      const storage = await tokenStorageChoice(dir);
+      if (storage === 'shared') throw new Error(`최근 실행에서 ${SHARED_STORAGE} 최신 ag-switch의 setup으로 런처를 갱신하고 한 번 실행한 뒤 다시 확인하세요.`);
+      results.push({ name: entry.name, ok: true, credentialFile: Boolean(token), ...(storage === 'file' ? { tokenStorage: 'file' } : {}), ...(entry.integration ? { launcher: entry.integration.mode, shell: entry.integration.shell ?? null } : {}) });
     } catch (e) { results.push({ name: entry.name, ok: false, error: e.message }); }
   }
   return results;

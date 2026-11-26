@@ -114,13 +114,12 @@ export async function main(argv) {
   }
   if (command === 'doctor') {
     const results = [];
-    try { const info = await inspectBinary(await resolveBinary(options.binary)); results.push({ name: 'agy', ok: true, version: info.version, ...(info.warnings?.length ? { warnings: info.warnings } : {}) }); }
+    try { const info = await inspectBinary(await resolveBinary(options.binary)); results.push({ name: 'agy', ok: true, version: info.version }); }
     catch (e) { results.push({ name: 'agy', ok: false, error: e.message }); }
     if (store) results.push(...await doctor(store));
     if (options.json) console.log(JSON.stringify(results, null, 2));
     else for (const item of results) {
-      console.log(`${item.ok ? item.warnings?.length ? 'WARN' : 'OK' : 'FAIL'} ${item.name}: ${item.error ?? (item.name === 'agy' ? item.version : item.credentialFile ? '인증 파일 있음 (실제 로그인은 미확인)' : '아직 로그인하지 않음')}`);
-      for (const warning of item.warnings ?? []) console.log(`  안내: ${warning}`);
+      console.log(`${item.ok ? 'OK' : 'FAIL'} ${item.name}: ${item.error ?? (item.name === 'agy' ? item.version : item.credentialFile ? '인증 파일 있음 (실제 로그인은 미확인)' : '아직 로그인하지 않음')}${item.tokenStorage === 'file' ? ' · 최근 실행은 프로필 전용 인증 저장소 사용' : ''}`);
     }
     return results.every(item => item.ok) ? 0 : 1;
   }

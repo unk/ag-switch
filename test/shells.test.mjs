@@ -33,6 +33,7 @@ test('integrated creation, doctor, backup and removal preserve original rc bytes
   const { store, binary, inspect, rcPath, binDir } = await fixture(t);
   const original = '# user settings without a final newline';
   await fs.writeFile(rcPath, original, { mode: 0o644 });
+  await fs.chmod(rcPath, 0o644);
   const entry = await createProfile(store, 'ag-personal', binary, { inspect, integration: { mode: 'both', shell: 'zsh', rcPath, binDir } });
   assert.equal(entry.backups.length, 1);
   assert.equal(await fs.readFile(entry.backups[0], 'utf8'), original);

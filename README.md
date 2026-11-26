@@ -2,18 +2,11 @@
 
 Antigravity CLI의 Google OAuth 계정을 독립된 프로필로 실행합니다. 프로필마다 인증·설정·대화·캐시를 분리하고, 현재 작업폴더에서 `agy`를 실행합니다. Node.js 22 이상이 필요하며 npm 의존성은 없습니다.
 
-현재 버전은 **0.2.2**이며, 지원 환경은 **macOS arm64**입니다. 다음 바이너리의 검증 정보를 포함합니다. 검증 목록 안의 바이너리로 업데이트하면 기존 프로필도 안내 없이 실행되며, 다시 등록할 필요는 없습니다.
+현재 버전은 **0.2.3**이며, 지원 환경은 **macOS arm64**입니다. `agy` 바이너리의 버전·해시별 호환성 검사는 수행하지 않으므로 `agy`가 업데이트되어도 안내 메시지나 재등록 없이 그대로 실행됩니다. 프로필 격리와 OAuth 수명주기는 [agy 1.4.7](poc/RESULTS.md)·[제품 런처 검증](validation/RESULTS.md) 및 [1.5.1](validation/AGY_1.5.1_RESULTS.md)·[1.5.9](validation/AGY_1.5.9_RESULTS.md) 업그레이드 검사에서 확인했습니다.
 
-| agy | 검증 범위 | SHA-256 |
-| --- | --- | --- |
-| 1.4.7 | [로그인·자연 갱신·로그아웃을 포함한 OAuth 전체 수명주기](poc/RESULTS.md) | `b7a13e53c9f49921692676ef8edc2e60ceb67064c00bc732d9a364ec3ad75b32` |
-| 1.5.1 | [빈 프로필 격리·기존 두 계정 응답·재접속·동시 실행](validation/AGY_1.5.1_RESULTS.md) | `5ce7fbe126eb9abdc78634332a0a1bdd428327fba37ef7d1aeba7553eec55f3f` |
+[npm](https://www.npmjs.com/package/@naram/ag-switch) · [GitHub 릴리스 (최신 공개: v0.2.2)](https://github.com/unk/ag-switch/releases/tag/v0.2.2)
 
-목록에 없는 바이너리나 같은 버전의 다른 빌드는 호환성 미확인 안내만 표시하고 실행합니다. `doctor`도 이 안내만으로 실패 종료하지 않습니다. 1.5.1의 새 OAuth 로그인·자연 갱신·로그아웃/재로그인은 이번 업그레이드 검사에 포함하지 않았습니다.
-
-[npm](https://www.npmjs.com/package/@naram/ag-switch) · [GitHub 릴리스](https://github.com/unk/ag-switch/releases/tag/v0.2.2)
-
-0.2.1부터 **같은 프로필을 여러 터미널에서 동시에 실행**할 수 있습니다. 0.2.2에서는 agy 1.5.1 지원과 바이너리 변경 시 실행 차단을 안내로 바꾸는 수정, npx 캐시와 분리된 런처를 제공합니다.
+0.2.1부터 **같은 프로필을 여러 터미널에서 동시에 실행**할 수 있습니다. 0.2.2에서는 npx 캐시와 분리된 런처를 제공하며, 현재 0.2.3에서는 `agy` 업데이트마다 발생하던 바이너리 호환성 검사·안내를 제거했습니다.
 
 ```sh
 npx @naram/ag-switch@latest
@@ -71,7 +64,7 @@ ag-personal -p '간단히 인사해 줘'
 | `run <이름> -- [agy 인자...]` | 현재 작업폴더에서 지정한 프로필 실행 |
 | `remove <이름> [--yes]` | 런처·등록 제거. 인증·대화 데이터 보존 |
 | `remove <이름> --purge [--yes]` | 런처·등록·인증·대화 데이터 삭제 |
-| `doctor [--json] [--binary 경로]` | 설치 바이너리, 프로필 경로·권한, 인증 파일 유무, 런처 검사 |
+| `doctor [--json] [--binary 경로]` | 설치 바이너리, 프로필 경로·권한, 인증 파일 유무, 런처, 최근 실행의 인증 저장소 선택 검사 |
 | `unlock <이름\|store>` | 비정상 종료 후 소유 프로세스와 자식이 종료된 잠금만 해제 |
 | `help` / `version` | 도움말 / 버전 |
 
@@ -147,7 +140,9 @@ PATH의 명령·셸 내장 명령, 지정한 설정 파일의 직접 정의된 �
     xdg-data/
 ```
 
-런처는 `--gemini_dir=<프로필>/data --app_data_dir=antigravity-cli`를 지정합니다. 자식 환경에 `SSH_TTY=/dev/ag-switch`와 `AGY_CLI_DISABLE_AUTO_UPDATE=true`를 설정하고, 경쟁하는 Google·Gemini·Antigravity·ADC·게이트웨이·기존 SSH 환경을 제거합니다. 이 SSH 감지 변수는 플러그인·MCP·하위 도구에도 전달됩니다. 해당 통합의 전체 호환성은 아직 검증하지 않았습니다.
+런처는 `--gemini_dir=<프로필>/data --app_data_dir=antigravity-cli`를 지정합니다. 자식 환경에 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true`, `SSH_TTY=/dev/ag-switch`, `AGY_CLI_DISABLE_AUTO_UPDATE=true`를 설정하고, 경쟁하는 Google·Gemini·Antigravity·ADC·게이트웨이·기존 SSH 환경을 제거합니다. 이 SSH 감지 변수는 플러그인·MCP·하위 도구에도 전달됩니다. 해당 통합의 전체 호환성은 아직 검증하지 않았습니다.
+
+계정 분리는 agy가 인증을 OS 키체인 대신 프로필 안의 파일에 저장하게 하는 데 달려 있습니다. agy 1.5.16부터 macOS에서는 SSH 감지만으로는 키체인이 우선 사용되어 모든 프로필이 한 계정을 공유하므로, 0.2.3부터 파일 저장을 강제하는 변수를 함께 설정합니다([원인과 대응](validation/AGY_1.5.16_KEYCHAIN_REGRESSION.md)). **0.2.2 이하로 만든 프로필은 최신 버전의 `setup <이름>`으로 런처를 갱신한 뒤 다시 로그인해야 합니다.** 이 변수도 agy의 미문서화 동작이므로, 실행이 끝날 때마다 해당 세션 로그에서 프로필 전용 저장소 선택을 확인하고 기록이 없으면 경고를 출력합니다.
 
 런처는 `HOME`을 바꾸지 않습니다. 사용자 셸 설정은 `alias`·`both` 설치를 선택했을 때 지정한 파일의 관리 블록으로만 수정합니다. 키체인을 읽거나 교체하지 않으며, 기존 기본 계정의 인증을 프로필로 복사하지 않습니다. 인증 파일의 내용은 ag-switch가 읽지 않고 존재·권한만 검사합니다. 관리 경로의 심볼릭 링크와 느슨한 권한은 거부하며, 재귀 삭제는 내부 링크의 대상을 따라가지 않습니다. 파일 기반 인증이므로 이 저장소를 공유하거나 커밋하지 마세요.
 
