@@ -7,7 +7,15 @@ import { promisify } from 'node:util';
 
 const capture = promisify(execFile);
 
-export const SUPPORTED = Object.freeze({ platform: 'darwin', arch: 'arm64' });
+export const SUPPORTED_PLATFORMS = Object.freeze([
+  Object.freeze({ platform: 'darwin', arch: 'arm64' }),
+  Object.freeze({ platform: 'darwin', arch: 'x64' }),
+  Object.freeze({ platform: 'linux', arch: 'x64' }),
+  Object.freeze({ platform: 'linux', arch: 'arm64' }),
+]);
+export function isSupportedPlatform(platform = process.platform, arch = process.arch) {
+  return SUPPORTED_PLATFORMS.some(target => target.platform === platform && target.arch === arch);
+}
 export async function sha256(file) {
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(file)) hash.update(chunk);
@@ -25,8 +33,8 @@ export async function resolveBinary(input, env = process.env) {
   }
   throw new Error('agy 실행 파일을 찾을 수 없습니다. PATH 또는 --binary 경로를 확인하세요.');
 }
-export async function checkBinary(binary) {
-  if (process.platform !== SUPPORTED.platform || process.arch !== SUPPORTED.arch) throw new Error('현재 지원 환경은 macOS arm64입니다.');
+export async function checkBinary(binary, { platform = process.platform, arch = process.arch } = {}) {
+  if (!isSupportedPlatform(platform, arch)) throw new Error('현재 지원 환경은 macOS(arm64·x86_64) 및 Linux(x86_64·arm64)입니다.');
   if (!(await fs.stat(binary)).isFile()) throw new Error('agy 실행 파일을 찾을 수 없습니다. PATH 또는 --binary 경로를 확인하세요.');
   await fs.access(binary, fs.constants.X_OK);
   return binary;

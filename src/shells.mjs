@@ -18,16 +18,16 @@ export function expandPath(input, home = os.homedir()) {
   const expanded = input === '~' ? home : input.startsWith('~/') ? path.join(home, input.slice(2)) : input;
   return path.resolve(expanded);
 }
-export async function detectShell({ env = process.env, home = os.homedir(), shell } = {}) {
+export async function detectShell({ env = process.env, home = os.homedir(), shell, platform = process.platform } = {}) {
   const name = shell ?? path.basename(env.SHELL ?? '');
   if (!SHELLS.includes(name)) return { name: 'unknown', rcPath: null };
   if (name === 'zsh') return { name, rcPath: path.join(expandPath(env.ZDOTDIR || home, home), '.zshrc') };
   if (name === 'fish') return { name, rcPath: path.join(expandPath(env.XDG_CONFIG_HOME || path.join(home, '.config'), home), 'fish/config.fish') };
   const candidates = ['.bash_profile', '.bash_login', '.profile'];
   const bashrc = path.join(home, '.bashrc');
-  if (process.platform !== 'darwin' && await statOrNull(bashrc)) return { name, rcPath: bashrc };
+  if (platform !== 'darwin' && await statOrNull(bashrc)) return { name, rcPath: bashrc };
   for (const file of candidates) if (await statOrNull(path.join(home, file))) return { name, rcPath: path.join(home, file) };
-  return { name, rcPath: path.join(home, process.platform === 'darwin' ? '.bash_profile' : '.bashrc') };
+  return { name, rcPath: path.join(home, platform === 'darwin' ? '.bash_profile' : '.bashrc') };
 }
 export async function integrationConfig(options = {}, context = {}) {
   const mode = options.mode ?? 'internal';
@@ -54,7 +54,7 @@ export async function assertCommandAvailable(name, allowed = [], env = process.e
   if (keywords.includes(name)) throw new Error(`셸 예약어는 프로필 이름으로 사용할 수 없습니다: ${name}`);
   let result;
   try { result = await exec('/bin/sh', ['-c', 'command -v "$1"', 'ag-switch', name], { env }); }
-  catch (error) { if (error.code === 1) return; throw error; }
+  catch (error) { if ((error.code === 1 || error.code === 127) && !error.stderr) return; throw error; }
   const found = result.stdout.trim();
   if (found && !allowed.includes(found)) throw new Error(`기존 명령과 이름이 겹칩니다: ${name}`);
 }
@@ -82,10 +82,42 @@ export function buildBlock(name, launcher, shell) {
 export function externalScript(name, launcher) {
   return `#!/bin/sh\n# ag-switch external launcher: ${name}\nexec ${shellQuote(launcher)} "$@"\n`;
 }
+export async function isPrivateGroup(gid, {
+  platform = process.platform,
+  userGid = process.getgid?.(),
+  username,
+  etcPasswd,
+  etcGroup,
+} = {}) {
+  if (platform !== 'linux' || typeof userGid !== 'number' || gid !== userGid) return false;
+  let user = username;
+  if (!user) {
+    try { user = os.userInfo().username; } catch { return false; }
+  }
+  if (!user) return false;
+  let passwdText = etcPasswd, groupText = etcGroup;
+  try {
+    passwdText ??= await fs.readFile('/etc/passwd', 'utf8');
+    groupText ??= await fs.readFile('/etc/group', 'utf8');
+  } catch { return false; }
+  const gidStr = String(gid);
+  const groupEntries = groupText.split('\n').filter(Boolean).map(line => line.split(':')).filter(cols => cols.length >= 4 && cols[2] === gidStr);
+  if (groupEntries.length !== 1 || groupEntries[0][0] !== user) return false;
+  const members = groupEntries[0][3].split(',').map(v => v.trim()).filter(Boolean);
+  if (members.some(member => member !== user)) return false;
+  const primaryUsers = passwdText.split('\n').filter(Boolean).map(line => line.split(':')).filter(cols => cols.length >= 4 && cols[3] === gidStr).map(cols => cols[0]);
+  return primaryUsers.length === 1 && primaryUsers[0] === user;
+}
+export async function hasUnsafeWriteBits(stat, context) {
+  if (stat.mode & 0o002) return true;
+  if (!(stat.mode & 0o020)) return false;
+  return !(await isPrivateGroup(stat.gid, context));
+}
 async function snapshot(file) {
   const stat = await statOrNull(file);
   if (!stat) return { text: null, mode: 0o600 };
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== process.getuid() || (stat.mode & 0o022)) throw new Error(`직접 소유한 안전한 일반 파일이 필요합니다: ${file}. 심볼릭 링크라면 실제 파일 경로를 지정하세요.`);
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== process.getuid()) throw new Error(`직접 소유한 안전한 일반 파일이 필요합니다: ${file}. 심볼릭 링크라면 실제 파일 경로를 지정하세요.`);
+  if (await hasUnsafeWriteBits(stat)) throw new Error(`그룹·타인 쓰기 권한이 있는 설정 파일은 수정하지 않습니다 (${(stat.mode & 0o777).toString(8).padStart(4, '0')}): ${file}. chmod go-w로 권한을 줄인 뒤 다시 시도하세요.`);
   return { text: await fs.readFile(file, 'utf8'), mode: stat.mode & 0o777 };
 }
 function assertNoAlias(text, name) {
@@ -153,9 +185,11 @@ export async function applyEdits(edits) {
     for (const edit of edits) {
       const current = await snapshot(edit.file);
       if (current.text !== edit.before.text || current.mode !== edit.before.mode) throw new Error(`설정 파일이 계획 이후 바뀌었습니다: ${edit.file}`);
-      await fs.mkdir(path.dirname(edit.file), { recursive: true, mode: 0o700 });
-      const parent = await fs.stat(path.dirname(edit.file));
-      if (parent.uid !== process.getuid() || (parent.mode & 0o022)) throw new Error(`설정 디렉터리의 소유자·권한을 확인하세요: ${path.dirname(edit.file)}`);
+      const parentDir = path.dirname(edit.file);
+      await fs.mkdir(parentDir, { recursive: true, mode: 0o700 });
+      const parent = await fs.stat(parentDir);
+      if (parent.uid !== process.getuid()) throw new Error(`설정 디렉터리의 소유자를 확인하세요: ${parentDir}`);
+      if (await hasUnsafeWriteBits(parent)) throw new Error(`그룹·타인 쓰기 권한이 있는 설정 디렉터리입니다 (${(parent.mode & 0o777).toString(8).padStart(4, '0')}): ${parentDir}. chmod go-w로 권한을 줄인 뒤 다시 시도하세요.`);
       if (edit.before.text !== null) {
         const backup = `${edit.file}.ag-switch.${Date.now()}.${randomUUID()}.bak`;
         await fs.writeFile(backup, edit.before.text, { mode: 0o600, flag: 'wx' }); backups.push(backup);

@@ -1,6 +1,6 @@
 # 본 개발 진행 기록
 
-착수일: 2026-10-27 · 상태: 0.2.3 npm 공개 배포·설치 검증 완료(바이너리 호환성 검사·안내 제거, agy 1.5.16 키체인 공유 수정). GitHub 푸시·릴리스는 미수행
+착수일: 2026-10-27 · 상태: 0.2.4 버전 범프·로컬 커밋 완료(macOS·Linux 64비트 지원 확장, remote-dev 실측 완료). npm 배포·GitHub 푸시·릴리스는 미수행
 
 ## 기준과 범위
 
@@ -108,3 +108,20 @@ GitHub 릴리스 첨부는 업로드 URL을 직접 사용해 완료한 뒤 공�
 ## agy 1.5.16 키체인 우선 사용에 따른 격리 붕괴 (2026-11-26)
 
 agy 1.5.16부터 macOS에서 SSH 감지보다 잠금 해제된 로그인 키체인을 우선 사용하여 `ag-c`·`ag-w`가 같은 계정으로 동작했다. `childEnv`에 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true`를 추가했고 자동 테스트 84개와 빈 프로필 실측을 통과했다. 같은 날 로컬 `ag-c`·`ag-w` 런처를 갱신해 로그인 전 파일 저장소 선택을 확인했다. 사용자 재로그인 뒤 두 프로필의 계정 분리와 키체인 무변경을 실측했고, 실행 후 저장소 선택을 확인하는 경고와 `doctor` 검사를 추가했다(자동 테스트 85개). 자연 갱신도 통과했고 같은 날 0.2.3을 npm에 게시해 공개 설치를 검증했다([배포 결과](validation/RELEASE_0.2.3_RESULTS.md)). GitHub 푸시·태그·릴리스는 수행하지 않았다. 원인·근거·단계별 진행 현황은 [대응 계획](validation/AGY_1.5.16_KEYCHAIN_REGRESSION.md)에 기록한다.
+
+## macOS·Linux 64비트 플랫폼 지원 확장 (2026-12-19)
+
+`agy` 공식 POSIX 지원 대상 4종(`darwin/arm64`·`darwin/x64`·`linux/x64`·`linux/arm64`)을 모두 허용하도록 `src/runtime.mjs`에 `SUPPORTED_PLATFORMS`와 `isSupportedPlatform()`을 도입했다(Windows는 POSIX 런처·권한 모델상 제외).
+
+Linux 호환 수정:
+- Ubuntu·Debian의 `/bin/sh`(`dash`)가 미존재 명령의 `command -v`에서 종료 코드 `127`을 반환하는 차이를 반영해 `src/shells.mjs` `assertCommandAvailable`이 무오류 `1`·`127`을 모두 미존재로 처리하도록 수정했다.
+- Linux 기본 umask(`0002`)와 사용자 개인 그룹(UPG)으로 인해 `~/.local/bin`·`~/.bashrc`가 `0775`·`0664`인 환경을 지원하기 위해 `hasUnsafeWriteBits`·`isPrivateGroup`을 추가했다. 타인 쓰기(`0o002`)와 공유 그룹 쓰기는 계속 차단하고 `chmod go-w` 안내를 출력하며, Linux에서 `/etc/group`·`/etc/passwd` 기준 본인 단독 개인 그룹일 때만 `0o020`을 허용한다(기본값 적용·사후 확인).
+- 제품 테스트의 `/private/tmp`·`/bin/zsh` 가정을 `os.tmpdir()`·실행 파일 탐색으로 교체했고, `poc/*.test.mjs`는 macOS 전용 skip으로 분리했으며 `.github/workflows/ci.yml`에 `ubuntu-latest` 매트릭스를 추가했다.
+
+검증 결과:
+- 로컬 macOS arm64: `npm test` 87/87 통과, `npm pack --dry-run` 정상.
+- 리모트 Linux x86_64 (`remote-dev`, Ubuntu 26.04.1 LTS, Kernel 7.0.0-1021-aws, Node v24.24.0, `/bin/sh`=`/usr/bin/dash`, `umask 0002`, `agy 1.6.1`, `DBUS_SESSION_BUS_ADDRESS`·`XDG_RUNTIME_DIR` 활성):
+  - `npm test`: 87개 중 61 통과·0 실패·26 건너뜀(macOS PoC 25개 + `zsh` 미설치 1개), `npm pack --dry-run` 정상.
+  - 임시 격리 루트에서 실제 `agy 1.6.1` 빈 프로필 2개(`ag-linux-a` `internal`, `ag-linux-b` `both` + `0775` bin 디렉터리·`0664` `.bashrc`) 생성, `ag-linux-a` 동시 `--version` 2개, `ag-linux-b` 외부 스크립트·bash 별칭 `--version` 모두 정상.
+  - 두 빈 프로필의 미로그인 실행에서 기존 계정 미사용(`authentication required`), 세션 로그의 `Starting language server process with pid ...` 및 `Using file-based token storage because AGY_CLI_FORCE_FILE_TOKEN_STORAGE is set`, stderr 경고 0건, 인증 파일 미생성, `doctor`의 `ok: true`·`tokenStorage: "file"` 판정, `remove --purge` 및 `.bashrc` 원문 복원, 기존 `~/.gemini` 무변경과 임시 루트 정리를 확인했다.
+- 미검증 범위: Linux x86_64에서 실제 두 계정의 OAuth 로그인·응답·자연 갱신·로그아웃, 그리고 `darwin/x64`·`linux/arm64` 실기기 실측은 수행하지 않았다. 0.2.4 로컬 커밋 완료, npm 배포·GitHub 푸시·릴리스는 미수행.

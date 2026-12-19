@@ -9,7 +9,7 @@ import {
   openStore, loadRegistry, profileDir, validateName, lock, unlock, writeJSON, atomicWrite, validateProfile, withLock,
 } from '../src/storage.mjs';
 import { createProfile, setupProfile, removeProfile, runProfile, doctor, shellQuote } from '../src/profiles.mjs';
-import { childEnv, launchArgs, checkBinary, inspectBinary, sha256, runChild, tokenStorageChoice, SUPPORTED } from '../src/runtime.mjs';
+import { childEnv, launchArgs, checkBinary, inspectBinary, sha256, runChild, tokenStorageChoice, SUPPORTED_PLATFORMS, isSupportedPlatform } from '../src/runtime.mjs';
 import { parse } from '../src/cli.mjs';
 
 const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
@@ -228,8 +228,20 @@ test('changed binaries run silently without compatibility warnings, keep the chi
   assert.deepEqual(await fs.readdir(path.join(store.root, 'locks')), []);
   await removeProfile(store, 'ag-work');
 });
+test('platform support allows macOS and Linux 64-bit targets while rejecting unsupported targets', async t => {
+  const { binary } = await fixture(t);
+  assert.equal(SUPPORTED_PLATFORMS.length, 4);
+  for (const [platform, arch] of [['darwin', 'arm64'], ['darwin', 'x64'], ['linux', 'x64'], ['linux', 'arm64']]) {
+    assert.equal(isSupportedPlatform(platform, arch), true);
+    assert.equal(await checkBinary(binary, { platform, arch }), binary);
+  }
+  for (const [platform, arch] of [['win32', 'x64'], ['freebsd', 'x64'], ['linux', 'ia32']]) {
+    assert.equal(isSupportedPlatform(platform, arch), false);
+    await assert.rejects(checkBinary(binary, { platform, arch }), /Linux\(x86_64·arm64\)/);
+  }
+});
 test('binary inspection reports detected or unknown versions without warnings and rejects non-executable files', {
-  skip: process.platform !== SUPPORTED.platform || process.arch !== SUPPORTED.arch,
+  skip: !isSupportedPlatform(),
 }, async t => {
   const { binary } = await fixture(t);
   await fs.writeFile(binary, '#!/bin/sh\necho 1.5.13\n', { mode: 0o700 });
@@ -344,7 +356,7 @@ test('registry corruption fails closed without resetting saved state', async t =
   assert.equal(await fs.readFile(file, 'utf8'), '{bad');
 });
 test('runProfile does not invoke --version preflight and ignores leftover legacy notices.json files', {
-  skip: process.platform !== SUPPORTED.platform || process.arch !== SUPPORTED.arch,
+  skip: !isSupportedPlatform(),
 }, async t => {
   const { store, temp } = await fixture(t);
   const invocations = path.join(temp, 'invocations.log');

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Development-only integration harness. Secrets and raw frames stay outside the repo.
 import * as fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { randomBytes, createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -16,7 +17,7 @@ const stages = ['login', 'reconnect', 'concurrent', 'renewal'];
 const unchanged = diff => !diff.files.length && !diff.keychain;
 const tokenFile = (store, name) => path.join(profileDir(store, name), 'data/antigravity-cli/antigravity-oauth-token');
 const stateFile = root => path.join(root, 'validation.json');
-export async function initialize(parent = '/private/tmp', { getBaseline = baseline, inspect = inspectBinary, binary: input } = {}) {
+export async function initialize(parent = os.tmpdir(), { getBaseline = baseline, inspect = inspectBinary, binary: input } = {}) {
   const binary = await resolveBinary(input);
   const checked = await inspect(binary);
   const original = await getBaseline();

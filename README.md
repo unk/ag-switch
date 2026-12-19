@@ -2,11 +2,11 @@
 
 Antigravity CLI의 Google OAuth 계정을 독립된 프로필로 실행합니다. 프로필마다 인증·설정·대화·캐시를 분리하고, 현재 작업폴더에서 `agy`를 실행합니다. Node.js 22 이상이 필요하며 npm 의존성은 없습니다.
 
-현재 버전은 **0.2.3**이며, 지원 환경은 **macOS arm64**입니다. `agy` 바이너리의 버전·해시별 호환성 검사는 수행하지 않으므로 `agy`가 업데이트되어도 안내 메시지나 재등록 없이 그대로 실행됩니다. 프로필 격리와 OAuth 수명주기는 [agy 1.4.7](poc/RESULTS.md)·[제품 런처 검증](validation/RESULTS.md) 및 [1.5.1](validation/AGY_1.5.1_RESULTS.md)·[1.5.9](validation/AGY_1.5.9_RESULTS.md) 업그레이드 검사에서 확인했습니다.
+현재 버전은 **0.2.4**이며, 지원 환경은 **macOS(arm64·x86_64)** 및 **Linux(x86_64·arm64)**입니다(Windows는 POSIX 셸·파일 권한 구조로 미지원). `agy` 바이너리의 버전·해시별 호환성 검사는 수행하지 않으므로 `agy`가 업데이트되어도 안내 메시지나 재등록 없이 그대로 실행됩니다. 프로필 격리와 OAuth 수명주기는 macOS arm64에서 [agy 1.4.7](poc/RESULTS.md)·[제품 런처 검증](validation/RESULTS.md) 및 [1.5.1](validation/AGY_1.5.1_RESULTS.md)·[1.5.9](validation/AGY_1.5.9_RESULTS.md) 업그레이드 검사로 확인했고, Linux x86_64(Ubuntu 26.04.1 LTS, `agy 1.6.1`)에서는 자동 테스트와 빈 프로필 파일 저장소 격리·`doctor` 판정·bash 연동을 실측했습니다.
 
 [npm](https://www.npmjs.com/package/@naram/ag-switch) · [GitHub 릴리스 (최신 공개: v0.2.2)](https://github.com/unk/ag-switch/releases/tag/v0.2.2)
 
-0.2.1부터 **같은 프로필을 여러 터미널에서 동시에 실행**할 수 있습니다. 0.2.2에서는 npx 캐시와 분리된 런처를 제공하며, 현재 0.2.3에서는 `agy` 업데이트마다 발생하던 바이너리 호환성 검사·안내를 제거했습니다.
+0.2.1부터 **같은 프로필을 여러 터미널에서 동시에 실행**할 수 있습니다. 0.2.2에서는 npx 캐시와 분리된 런처를 제공하고, 0.2.3에서는 `agy` 바이너리 호환성 검사·안내 제거와 파일 토큰 저장 강제를 적용했으며, 현재 0.2.4에서는 macOS(arm64·x86_64) 및 Linux(x86_64·arm64) 지원을 추가했습니다.
 
 ```sh
 npx @naram/ag-switch@latest
@@ -102,7 +102,7 @@ node src/cli.mjs setup ag-work --launcher both --shell bash \
 node src/cli.mjs setup ag-work --launcher internal
 ```
 
-지원 셸은 zsh·bash·fish입니다. zsh는 `ZDOTDIR/.zshrc`, macOS bash는 기존 `.bash_profile`·`.bash_login`·`.profile` 중 첫 파일(없으면 `.bash_profile`), fish는 `XDG_CONFIG_HOME/fish/config.fish`를 기본으로 선택합니다. 환경변수가 없으면 일반적인 홈 경로를 사용합니다. bash 비로그인 셸을 사용한다면 `--rc ~/.bashrc`로 지정합니다.
+지원 셸은 zsh·bash·fish입니다. zsh는 `ZDOTDIR/.zshrc`, macOS bash는 기존 `.bash_profile`·`.bash_login`·`.profile` 중 첫 파일(없으면 `.bash_profile`), Linux bash는 기존 `.bashrc`(없으면 기존 로그인 파일 또는 `.bashrc`), fish는 `XDG_CONFIG_HOME/fish/config.fish`를 기본으로 선택합니다. 환경변수가 없으면 일반적인 홈 경로를 사용합니다. bash 로그인·비로그인 설정 경로를 바꾸려면 `--rc`로 지정합니다. 셸 설정 파일이나 외부 스크립트 디렉터리에 타인 쓰기 권한이나 공유 그룹 쓰기 권한이 있으면 안전을 위해 거부합니다(Linux에서 본인 단독 개인 그룹의 기본 `0664`·`0775`는 허용). 권한 오류가 발생하면 `chmod go-w`로 줄인 뒤 설치합니다.
 
 설정 파일에는 프로필 이름을 포함한 `# >>> ag-switch: ... >>>` 표시 블록만 추가합니다. 기존 파일을 수정하거나 제거할 때마다 `<파일>.ag-switch.<시각>.<ID>.bak` 백업을 0600으로 저장하고 원래 파일 권한을 유지합니다. 적용 중 실패하면 이미 쓴 파일을 복구하며, 다른 작업이 내용·권한을 바꾼 파일은 덮어써 복구하지 않습니다. `setup`은 기존 연동을 교체하고 `remove`는 등록한 별칭·자동완성·외부 스크립트까지 정리합니다. 현재 열린 셸의 기존 별칭은 남을 수 있으므로 제거·설정 변경 후에는 새 셸을 엽니다.
 

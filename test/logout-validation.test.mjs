@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { initialize, loadValidation, credentials } from '../scripts/validate-oauth.mjs';
 import { prepareLogout, verifyLoggedOut, verifyRelogin } from '../scripts/validate-logout.mjs';
@@ -8,7 +9,7 @@ import { sha256 } from '../src/runtime.mjs';
 import { profileDir, writeJSON, readJSON } from '../src/storage.mjs';
 
 async function fixture(t) {
-  const parent = await fs.mkdtemp('/private/tmp/ag-switch-logout-test-');
+  const parent = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'ag-switch-logout-test-'));
   t.after(() => fs.rm(parent, { recursive: true, force: true }));
   const binary = path.join(parent, 'fake-agy');
   await fs.writeFile(binary, '#!/bin/sh\nexit 0\n', { mode: 0o700 });

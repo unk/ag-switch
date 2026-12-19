@@ -1,5 +1,13 @@
 # 변경 기록
 
+## 0.2.4 — 2026-12-19
+
+- 지원 플랫폼을 macOS(`arm64`·`x86_64`) 및 Linux(`x86_64`·`arm64`) 4종으로 확장(Windows는 POSIX 셸·권한 구조로 미지원).
+- Ubuntu·Debian `/bin/sh`(`dash`)에서 미존재 명령에 대해 `command -v`가 종료 코드 `127`을 반환할 때 정상 처리하도록 수정.
+- Linux 기본 `umask 0002`와 본인 단독 개인 그룹(UPG)의 `0664`·`0775` 셸 설정 파일·외부 스크립트 디렉터리를 허용. 타인 쓰기(`0o002`)와 공유 그룹 쓰기는 계속 거부하고 `chmod go-w` 안내를 출력.
+- 제품 테스트의 `/private/tmp`·`/bin/zsh` 하드코딩 제거, macOS 전용 PoC 테스트 분리, GitHub Actions CI에 `ubuntu-latest` 매트릭스 추가.
+- Linux x86_64(Ubuntu 26.04.1 LTS, `agy 1.6.1`)에서 자동 테스트(61/61 통과)와 빈 프로필 파일 저장소 선택·`doctor`·bash 연동 실측 확인.
+
 ## 0.2.3 — 2026-11-26
 
 - agy 1.5.16 이상에서 프로필들이 macOS 키체인의 로그인 하나를 공유하던 문제 수정. agy 가 SSH 감지보다 잠금 해제된 키체인을 우선하게 바뀌어, 실행 환경에 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true` 를 추가해 프로필별 파일 인증을 강제함. 기존 프로필은 `setup` 으로 런처를 갱신해야 적용됨([원인과 대응](validation/AGY_1.5.16_KEYCHAIN_REGRESSION.md)).

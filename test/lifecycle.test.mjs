@@ -1,20 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { accessSync, constants as fsConstants } from 'node:fs';
 import * as fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createProfile, setupProfile, removeProfile, launcherText, doctor } from '../src/profiles.mjs';
 import { openStore, loadRegistry, saveRegistry, profileDir, atomicWrite } from '../src/storage.mjs';
-import { sha256 } from '../src/runtime.mjs';
+import { sha256, isSupportedPlatform } from '../src/runtime.mjs';
 import { configure } from '../src/prompts.mjs';
 import { parse } from '../src/cli.mjs';
 
 const exec = promisify(execFile);
 const isolatedEnv = { ...process.env, PATH: '/usr/bin:/bin' };
+function findShell(name) {
+  for (const dir of [...(process.env.PATH ?? '').split(path.delimiter).filter(Boolean), '/bin', '/usr/bin']) {
+    const candidate = path.join(dir, name);
+    try { accessSync(candidate, fsConstants.X_OK); return candidate; } catch {}
+  }
+  return null;
+}
 async function fixture(t) {
-  const temp = await fs.mkdtemp('/private/tmp/ag-switch-lifecycle-');
+  const temp = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'ag-switch-lifecycle-'));
   t.after(() => fs.rm(temp, { recursive: true, force: true }));
   const source = path.join(temp, "npx's cache");
   await fs.mkdir(source);
@@ -22,10 +31,10 @@ async function fixture(t) {
   await fs.copyFile(fileURLToPath(new URL('../package.json', import.meta.url)), path.join(source, 'package.json'));
   const binary = path.join(temp, 'fake-agy');
   await fs.writeFile(binary, '#!/bin/sh\nprintf \'<%s>\\n\' "$@"\n', { mode: 0o700 });
-  // Adapt only the platform so the CLI exercises informational compatibility
-  // checks for an unverified executable on every test host.
-  const runtime = path.join(source, 'src/runtime.mjs');
-  await fs.writeFile(runtime, (await fs.readFile(runtime, 'utf8')).replace("platform: 'darwin', arch: 'arm64'", `platform: '${process.platform}', arch: '${process.arch}'`));
+  if (!isSupportedPlatform()) {
+    const runtime = path.join(source, 'src/runtime.mjs');
+    await fs.writeFile(runtime, (await fs.readFile(runtime, 'utf8')).replace("platform: 'darwin', arch: 'arm64'", `platform: '${process.platform}', arch: '${process.arch}'`));
+  }
   const store = await openStore(path.join(temp, "store's space"), true);
   const cli = path.join(source, 'src/cli.mjs');
   const binDir = path.join(temp, 'bin');
@@ -101,7 +110,12 @@ test('legacy registrations with prior verified/warnings metadata run arbitrary a
 
 test('CLI same-name create edits in place, remove/reuse restores shell and named execution', async t => {
   const { store, binary, binDir, rcPath, command } = await fixture(t);
-  await command('create', 'ag-c', '--binary', binary, '--launcher', 'both', '--shell', 'zsh', '--rc', rcPath, '--bin-dir', binDir);
+  const zsh = findShell('zsh');
+  const bash = findShell('bash');
+  const shellName = zsh ? 'zsh' : 'bash';
+  const shellBin = zsh ?? bash;
+  assert.ok(shellBin, 'neither zsh nor bash found');
+  await command('create', 'ag-c', '--binary', binary, '--launcher', 'both', '--shell', shellName, '--rc', rcPath, '--bin-dir', binDir);
   await fs.writeFile(tokenPath(store), 'synthetic credential', { mode: 0o600 });
   const before = await loadRegistry(store);
   const rc = await fs.readFile(rcPath, 'utf8');
@@ -118,7 +132,9 @@ test('CLI same-name create edits in place, remove/reuse restores shell and named
   const { stdout } = await exec('/bin/sh', ['-c', 'ag-c -p "one two"'], { env: { ...process.env, PATH: `${binDir}:/usr/bin:/bin` } });
   assert.match(stdout, /<one two>/);
   assert.match(stdout, /--gemini_dir=/);
-  const alias = await exec('/bin/zsh', ['-f', '-c', 'source "$1"; eval \'ag-c --version\'', '_', rcPath]);
+  const alias = shellName === 'zsh'
+    ? await exec(shellBin, ['-f', '-c', 'source "$1"; eval \'ag-c --version\'', '_', rcPath])
+    : await exec(shellBin, ['-c', 'shopt -s expand_aliases; source "$1"; eval \'ag-c --version\'', '_', rcPath]);
   assert.match(alias.stdout, /<--version>/);
 });
 

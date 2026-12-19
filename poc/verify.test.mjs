@@ -1,4 +1,5 @@
-import test from 'node:test';
+import rawTest from 'node:test';
+const test = process.platform === 'darwin' ? rawTest : rawTest.skip;
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
